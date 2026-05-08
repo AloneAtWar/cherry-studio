@@ -1,6 +1,7 @@
 import { loggerService } from '@logger'
 import { Navbar, NavbarCenter } from '@renderer/components/app/Navbar'
-import { isEmbeddingModel, isRerankModel, isTextToImageModel } from '@renderer/config/models'
+import ModelAvatar from '@renderer/components/Avatar/ModelAvatar'
+import { ModelSelector } from '@renderer/components/ModelSelector'
 import { LanguagesEnum, UNKNOWN } from '@renderer/config/translate'
 import { useCodeStyle } from '@renderer/context/CodeStyleProvider'
 import db from '@renderer/databases'
@@ -8,6 +9,7 @@ import { useDefaultModel } from '@renderer/hooks/useAssistant'
 import { useDrag } from '@renderer/hooks/useDrag'
 import { useFiles } from '@renderer/hooks/useFiles'
 import { useOcr } from '@renderer/hooks/useOcr'
+import { useProviders } from '@renderer/hooks/useProvider'
 import { useTemporaryValue } from '@renderer/hooks/useTemporaryValue'
 import { useTimer } from '@renderer/hooks/useTimer'
 import useTranslate from '@renderer/hooks/useTranslate'
@@ -35,8 +37,9 @@ import {
 } from '@renderer/utils/translate'
 import { documentExts } from '@shared/config/constant'
 import { imageExts, MB, textExts } from '@shared/config/constant'
+import { type Model as SelectorModel, MODEL_CAPABILITY, type UniqueModelId } from '@shared/data/types/model'
 import { isEmpty, throttle } from 'lodash'
-import { History, Languages, SlidersHorizontal } from 'lucide-react'
+import { History, Languages, SlidersHorizontal, Sparkles } from 'lucide-react'
 import type { FC } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -45,19 +48,22 @@ import IconButton from './components/IconButton'
 import TranslateHistoryList from './components/TranslateHistory'
 import TranslateInputPane from './components/TranslateInputPane'
 import TranslateLanguageBar from './components/TranslateLanguageBar'
-import TranslateModelSelect from './components/TranslateModelSelect'
 import TranslateOutputPane from './components/TranslateOutputPane'
 import TranslateSettings from './TranslateSettings'
 
 const logger = loggerService.withContext('TranslatePage')
+const PRIORITIZED_PROVIDER_IDS = ['openai', 'anthropic', 'google', 'gemini', 'openrouter']
 
 // cache variables
 let _sourceLanguage: TranslateLanguage | 'auto' = 'auto'
 let _targetLanguage = LanguagesEnum.enUS
 
+const getUniqueModelId = (providerId: string, modelId: string): UniqueModelId => `${providerId}::${modelId}`
+
 const TranslatePage: FC = () => {
   const { t } = useTranslation()
   const { translateModel, setTranslateModel } = useDefaultModel()
+  const { providers } = useProviders()
   const { prompt, getLanguageByLangcode, settings } = useTranslate()
   const { autoCopy } = settings
   const { shikiMarkdownIt } = useCodeStyle()
@@ -67,6 +73,7 @@ const TranslatePage: FC = () => {
 
   const [renderedMarkdown, setRenderedMarkdown] = useState<string>('')
   const [copied, setCopied] = useTemporaryValue(false, 2000)
+  const [modelSelectorOpen, setModelSelectorOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [isScrollSyncEnabled, setIsScrollSyncEnabled] = useState(false)
@@ -96,10 +103,13 @@ const TranslatePage: FC = () => {
   _sourceLanguage = sourceLanguage
   _targetLanguage = targetLanguage
 
-  const handleModelChange = (model: Model) => {
-    setTranslateModel(model)
-    void db.settings.put({ id: 'translate:model', value: model.id })
-  }
+  const handleModelChange = useCallback(
+    (model: Model) => {
+      setTranslateModel(model)
+      void db.settings.put({ id: 'translate:model', value: model.id })
+    },
+    [setTranslateModel]
+  )
 
   const setText = useCallback(
     (input: string) => {
@@ -417,9 +427,46 @@ const TranslatePage: FC = () => {
   const handleInputScroll = createInputScrollHandler(outputTextRef, isProgrammaticScroll, isScrollSyncEnabled)
   const handleOutputScroll = createOutputScrollHandler(textAreaRef, isProgrammaticScroll, isScrollSyncEnabled)
 
-  const modelPredicate = useCallback(
-    (m: Model) => !isEmbeddingModel(m) && !isRerankModel(m) && !isTextToImageModel(m),
+  const legacyModelBySelectorId = useMemo(() => {
+    const entries = providers.flatMap((provider) =>
+      provider.models.map(
+        (model) =>
+          [
+            getUniqueModelId(provider.id, model.id),
+            {
+              ...model,
+              provider: model.provider || provider.id
+            }
+          ] as const
+      )
+    )
+    return new Map<UniqueModelId, Model>(entries)
+  }, [providers])
+
+  const selectedModelId = useMemo(
+    () => (translateModel ? getUniqueModelId(translateModel.provider, translateModel.id) : undefined),
+    [translateModel]
+  )
+
+  const modelSelectorFilter = useCallback(
+    (model: SelectorModel) =>
+      !model.capabilities.includes(MODEL_CAPABILITY.EMBEDDING) &&
+      !model.capabilities.includes(MODEL_CAPABILITY.RERANK) &&
+      !model.capabilities.includes(MODEL_CAPABILITY.IMAGE_GENERATION),
     []
+  )
+
+  const handleModelIdSelect = useCallback(
+    (modelId: UniqueModelId | undefined) => {
+      if (!modelId) return
+      const model = legacyModelBySelectorId.get(modelId)
+      if (!model) {
+        logger.warn('Selected translate model is not available in legacy provider state', { modelId })
+        return
+      }
+      handleModelChange(model)
+    },
+    [handleModelChange, legacyModelBySelectorId]
   )
 
   const tokenCount = text ? estimateTextTokens(text + prompt) : 0
@@ -632,10 +679,23 @@ const TranslatePage: FC = () => {
             <Languages size={14} className="shrink-0 text-muted-foreground" />
             <span className="shrink-0 text-foreground">{t('translate.title')}</span>
             <span className="shrink-0 text-foreground-muted">·</span>
-            <TranslateModelSelect
-              model={translateModel}
-              onSelectModel={handleModelChange}
-              modelFilter={modelPredicate}
+            <ModelSelector
+              multiple={false}
+              selectionType="id"
+              value={selectedModelId}
+              onSelect={handleModelIdSelect}
+              open={modelSelectorOpen}
+              onOpenChange={setModelSelectorOpen}
+              filter={modelSelectorFilter}
+              prioritizedProviderIds={PRIORITIZED_PROVIDER_IDS}
+              trigger={
+                <IconButton
+                  size="md"
+                  active={modelSelectorOpen}
+                  aria-label={translateModel?.name || t('translate.model_placeholder')}>
+                  {translateModel ? <ModelAvatar model={translateModel} size={18} /> : <Sparkles size={13} />}
+                </IconButton>
+              }
             />
           </div>
           <div className="flex items-center gap-1">
