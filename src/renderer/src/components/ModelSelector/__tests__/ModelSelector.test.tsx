@@ -7,13 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModelSelector } from '../ModelSelector'
 import type { FlatListItem, ModelSelectorModelItem, UseModelSelectorDataResult } from '../types'
 
-const { mockUseModelSelectorData, mockNavigate, mockScrollToIndex, mockLoggerError, mockDynamicListSizes } = vi.hoisted(
+const { mockUseModelSelectorData, mockNavigate, mockScrollToIndex, mockLoggerError, mockVirtualListSizes } = vi.hoisted(
   () => ({
     mockUseModelSelectorData: vi.fn(),
     mockNavigate: vi.fn(),
     mockScrollToIndex: vi.fn(),
     mockLoggerError: vi.fn(),
-    mockDynamicListSizes: [] as Array<string | number | undefined>
+    mockVirtualListSizes: [] as number[]
   })
 )
 
@@ -107,9 +107,8 @@ vi.mock('@renderer/components/VirtualList', async () => {
   const React = await import('react')
 
   return {
-    DynamicVirtualList: ({ ref, list, size, children }) => {
-      mockDynamicListSizes.push(size)
-
+    DynamicVirtualList: ({ ref, list, children, size }) => {
+      mockVirtualListSizes.push(size)
       React.useImperativeHandle(ref, () => ({
         measure: vi.fn(),
         scrollElement: vi.fn(() => null),
@@ -223,7 +222,7 @@ describe('ModelSelector', () => {
     mockNavigate.mockReset()
     mockScrollToIndex.mockReset()
     mockLoggerError.mockReset()
-    mockDynamicListSizes.length = 0
+    mockVirtualListSizes.length = 0
     mockNavigate.mockResolvedValue(undefined)
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
       callback(0)
@@ -317,12 +316,12 @@ describe('ModelSelector', () => {
     expect(onSelect).not.toHaveBeenCalled()
   })
 
-  it('limits visible list height from visibleItemCount', () => {
-    const models = Array.from({ length: 8 }, (_, index) => makeModelItem(`openai::model-${index}` as UniqueModelId))
+  it('uses listVisibleCount to size the visible model list', () => {
+    const items = Array.from({ length: 10 }, (_, index) => makeModelItem(`openai::model-${index}` as UniqueModelId))
     mockUseModelSelectorData.mockReturnValue(
       makeData({
-        listItems: models,
-        modelItems: models
+        listItems: items,
+        modelItems: items
       })
     )
 
@@ -330,12 +329,12 @@ describe('ModelSelector', () => {
       <ModelSelector
         open
         multiple={false}
-        visibleItemCount={5}
+        listVisibleCount={8}
         trigger={<button type="button">open</button>}
         onSelect={vi.fn()}
       />
     )
 
-    expect(mockDynamicListSizes.at(-1)).toBe(180)
+    expect(mockVirtualListSizes.at(-1)).toBe(8 * 36)
   })
 })

@@ -42,7 +42,7 @@ import { getProviderDisplayName } from './utils'
 
 const logger = loggerService.withContext('ModelSelector')
 
-const DEFAULT_VISIBLE_ITEM_COUNT = 12
+const PAGE_SIZE = 12
 const ITEM_HEIGHT = 36
 const ROW_TAG_SIZE = 8
 const FILTER_TAG_SIZE = 10
@@ -265,7 +265,7 @@ export function ModelSelector(props: ModelSelectorProps) {
     align = 'start',
     sideOffset = 4,
     contentClassName,
-    visibleItemCount = DEFAULT_VISIBLE_ITEM_COUNT,
+    listVisibleCount = PAGE_SIZE,
     multiSelectMode: multiSelectModeProp,
     defaultMultiSelectMode = false,
     onMultiSelectModeChange
@@ -377,10 +377,10 @@ export function ModelSelector(props: ModelSelectorProps) {
   listItemsRef.current = listItems
   modelItemsRef.current = modelItems
 
-  const normalizedVisibleItemCount = useMemo(() => Math.max(1, Math.floor(visibleItemCount)), [visibleItemCount])
+  const normalizedListVisibleCount = useMemo(() => Math.max(1, Math.floor(listVisibleCount)), [listVisibleCount])
   const listHeight = useMemo(
-    () => Math.min(normalizedVisibleItemCount, listItems.length || 1) * ITEM_HEIGHT,
-    [listItems.length, normalizedVisibleItemCount]
+    () => Math.min(normalizedListVisibleCount, listItems.length || 1) * ITEM_HEIGHT,
+    [listItems.length, normalizedListVisibleCount]
   )
   const selectedTagsKey = useMemo(() => selectedTags.join('|'), [selectedTags])
 
@@ -500,7 +500,7 @@ export function ModelSelector(props: ModelSelectorProps) {
     onClose: handleClose,
     onFocusItem: focusItem,
     onSelectItem: handleSelectItem,
-    pageSize: normalizedVisibleItemCount
+    pageSize: normalizedListVisibleCount
   })
 
   useEffect(() => {
