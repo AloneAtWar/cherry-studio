@@ -49,9 +49,9 @@ export const agentHandlers: HandlersFor<AgentSchemas> = {
     GET: async ({ query }) => {
       const parsed = ListAgentsQuerySchema.safeParse(query ?? {})
       if (!parsed.success) throw toDataApiError(parsed.error)
-      const { search, tagIds, page, limit } = parsed.data
+      const { search, page, limit } = parsed.data
       const offset = (page - 1) * limit
-      const { agents, total } = await agentService.listAgents({ limit, offset, search, tagIds })
+      const { agents, total } = await agentService.listAgents({ limit, offset, search })
       return { items: agents, total, page }
     },
 

@@ -1,7 +1,6 @@
 import { application } from '@application'
 import { type AgentRow, agentTable as agentsTable, type InsertAgentRow } from '@data/db/schemas/agent'
 import { agentSessionTable as sessionsTable } from '@data/db/schemas/agentSession'
-import { entityTagTable, tagTable } from '@data/db/schemas/tagging'
 import { userModelTable } from '@data/db/schemas/userModel'
 import { defaultHandlersFor, withSqliteErrors } from '@data/db/sqliteErrors'
 import type { DbOrTx, DbType } from '@data/db/types'
@@ -17,12 +16,9 @@ import {
   sanitizeAgentConfiguration,
   type UpdateAgentDto
 } from '@shared/data/api/schemas/agents'
-import type { Tag } from '@shared/data/types/tag'
 import type { AgentType, ListOptions } from '@types'
 import { and, asc, count, desc, eq, inArray, isNull, or, type SQL, sql } from 'drizzle-orm'
 import { v4 as uuidv4 } from 'uuid'
-
-import { tagService } from './TagService'
 
 const logger = loggerService.withContext('AgentService')
 
@@ -39,7 +35,7 @@ function parseConfiguration(raw: unknown): AgentConfiguration | undefined {
   return data
 }
 
-function rowToAgent(row: AgentRow, tags: Tag[] = [], modelName: string | null = null): AgentEntity {
+function rowToAgent(row: AgentRow, modelName: string | null = null): AgentEntity {
   const clean = nullsToUndefined(row)
   return {
     ...clean,
@@ -48,7 +44,6 @@ function rowToAgent(row: AgentRow, tags: Tag[] = [], modelName: string | null = 
     configuration: parseConfiguration(row.configuration),
     createdAt: timestampToISO(row.createdAt),
     updatedAt: timestampToISO(row.updatedAt),
-    tags,
     modelName
   }
 }
@@ -86,55 +81,6 @@ export class AgentService {
     return result
   }
 
-  /**
-   * Batch-load tags for a set of agents via inline JOIN of `entity_tag` + `tag`.
-   *
-   * Mirrors `AssistantService.getTagsByAssistantIds`: read paths in owning
-   * services should resolve associated tags with a single round-trip rather
-   * than per-entity TagService calls. Optional `tx` lets create/update reuse
-   * an in-flight transaction so the response reflects writes atomically.
-   *
-   * Ordering contract: `(agentId, tag.name)` — grouped per agent, alphabetical
-   * within each group. Matches the assistant equivalent for UI-side stability.
-   */
-  private async getTagsByAgentIds(
-    agentIds: string[],
-    tx: Pick<DbType, 'select'> = application.get('DbService').getDb()
-  ): Promise<Map<string, Tag[]>> {
-    const tagMap = new Map<string, Tag[]>()
-    if (agentIds.length === 0) return tagMap
-
-    for (const id of agentIds) {
-      tagMap.set(id, [])
-    }
-
-    const rows = await tx
-      .select({
-        agentId: entityTagTable.entityId,
-        tagId: tagTable.id,
-        tagName: tagTable.name,
-        tagColor: tagTable.color,
-        tagCreatedAt: tagTable.createdAt,
-        tagUpdatedAt: tagTable.updatedAt
-      })
-      .from(entityTagTable)
-      .innerJoin(tagTable, eq(entityTagTable.tagId, tagTable.id))
-      .where(and(eq(entityTagTable.entityType, 'agent'), inArray(entityTagTable.entityId, agentIds)))
-      .orderBy(asc(entityTagTable.entityId), asc(tagTable.name))
-
-    for (const row of rows) {
-      tagMap.get(row.agentId)?.push({
-        id: row.tagId,
-        name: row.tagName,
-        color: row.tagColor ?? null,
-        createdAt: timestampToISO(row.tagCreatedAt),
-        updatedAt: timestampToISO(row.tagUpdatedAt)
-      })
-    }
-
-    return tagMap
-  }
-
   async createAgent(req: CreateAgentDto): Promise<AgentEntity> {
     const id = uuidv4()
 
@@ -159,7 +105,7 @@ export class AgentService {
     }
 
     const database = application.get('DbService').getDb()
-    const { row, tags, modelName } = await withSqliteErrors(
+    const { row, modelName } = await withSqliteErrors(
       () =>
         database.transaction(async (tx) => {
           // Prepend: place new agent ahead of existing rows under asc(sortOrder).
@@ -171,25 +117,17 @@ export class AgentService {
           const sortOrder = (minRow?.min ?? 0) - 1
           await tx.insert(agentsTable).values({ ...insertData, sortOrder })
 
-          if (req.tagIds !== undefined) {
-            await tagService.syncEntityTagsWithin(tx, 'agent', id, req.tagIds)
-          }
-
           const [inserted] = await tx.select().from(agentsTable).where(eq(agentsTable.id, id)).limit(1)
           if (!inserted) {
             throw DataApiErrorFactory.invalidOperation('create agent', 'insert succeeded but select returned no row')
           }
-          // Re-read bound tags inside the tx so the response reflects freshly-written bindings.
-          const [tagMap, modelNames] = await Promise.all([
-            this.getTagsByAgentIds([id], tx),
-            this.getModelNamesByUniqueIds([inserted.model], tx)
-          ])
-          return { row: inserted, tags: tagMap.get(id) ?? [], modelName: pickModelName(inserted.model, modelNames) }
+          const modelNames = await this.getModelNamesByUniqueIds([inserted.model], tx)
+          return { row: inserted, modelName: pickModelName(inserted.model, modelNames) }
         }),
       defaultHandlersFor('Agent', id)
     )
 
-    return rowToAgent(row, tags, modelName)
+    return rowToAgent(row, modelName)
   }
 
   private async findAgentRow(id: string, options: { includeDeleted?: boolean } = {}): Promise<AgentRow | undefined> {
@@ -206,21 +144,15 @@ export class AgentService {
   async getAgent(id: string): Promise<AgentEntity | null> {
     const row = await this.findAgentRow(id)
     if (!row) return null
-    const [tagMap, modelNames] = await Promise.all([
-      this.getTagsByAgentIds([id]),
-      this.getModelNamesByUniqueIds([row.model])
-    ])
-    return rowToAgent(row, tagMap.get(id) ?? [], pickModelName(row.model, modelNames))
+    const modelNames = await this.getModelNamesByUniqueIds([row.model])
+    return rowToAgent(row, pickModelName(row.model, modelNames))
   }
 
   async listAgents(options: ListOptions = {}): Promise<{ agents: AgentEntity[]; total: number }> {
     const database = application.get('DbService').getDb()
 
-    // AND-compose deletedAt-null + optional search / tagIds. Same pattern as
-    // AssistantService.list: search runs LIKE against name OR description with
-    // user-typed wildcards escaped; tagIds is a correlated subquery over
-    // entity_tag for union (ANY-of) semantics so the count(*) query stays
-    // correct without DISTINCT gymnastics.
+    // AND-compose deletedAt-null + optional search. Search runs LIKE against
+    // name OR description with user-typed wildcards escaped.
     const conditions: SQL[] = [isNull(agentsTable.deletedAt)]
     if (options.search) {
       const pattern = `%${options.search.replace(/[\\%_]/g, '\\$&')}%`
@@ -228,18 +160,6 @@ export class AgentService {
       const descMatch = sql`${agentsTable.description} LIKE ${pattern} ESCAPE '\\'`
       const searchClause = or(nameMatch, descMatch)
       if (searchClause) conditions.push(searchClause)
-    }
-    if (options.tagIds && options.tagIds.length > 0) {
-      const tagIds = Array.from(new Set(options.tagIds))
-      conditions.push(
-        inArray(
-          agentsTable.id,
-          database
-            .select({ entityId: entityTagTable.entityId })
-            .from(entityTagTable)
-            .where(and(eq(entityTagTable.entityType, 'agent'), inArray(entityTagTable.tagId, tagIds)))
-        )
-      )
     }
     const whereClause = and(...conditions)
 
@@ -279,11 +199,8 @@ export class AgentService {
           : await baseQuery.limit(options.limit)
         : await baseQuery
 
-    const [tagMap, modelNames] = await Promise.all([
-      this.getTagsByAgentIds(result.map((row) => row.id)),
-      this.getModelNamesByUniqueIds(result.map((row) => row.model))
-    ])
-    const agents = result.map((row) => rowToAgent(row, tagMap.get(row.id) ?? [], pickModelName(row.model, modelNames)))
+    const modelNames = await this.getModelNamesByUniqueIds(result.map((row) => row.model))
+    const agents = result.map((row) => rowToAgent(row, pickModelName(row.model, modelNames)))
 
     return { agents, total: totalResult[0].count }
   }
@@ -300,18 +217,13 @@ export class AgentService {
       throw DataApiErrorFactory.validation({ accessiblePaths: ['must not be empty'] })
     }
 
-    // tagIds is a junction-table side effect, not an agent column. Strip it
-    // before building the column update payload; sync inside the same
-    // transaction so a failure in either step rolls the whole save back.
-    const { tagIds, ...columnUpdates } = updates
-    const hasTagUpdate = tagIds !== undefined
-
     const updateData: Partial<AgentRow> = {
       updatedAt: Date.now()
     }
 
     const replaceableEntityFields = Object.keys(AGENT_MUTABLE_FIELDS)
     const shouldReplace = options.replace ?? false
+    const columnUpdates = updates
 
     for (const field of replaceableEntityFields) {
       if (shouldReplace || Object.prototype.hasOwnProperty.call(columnUpdates, field)) {
@@ -328,7 +240,7 @@ export class AgentService {
     // when there's an actual user-driven change.
     const hasColumnUpdates = Object.keys(updateData).length > 1
 
-    if (!hasColumnUpdates && !hasTagUpdate) {
+    if (!hasColumnUpdates) {
       return existing
     }
 
@@ -345,10 +257,7 @@ export class AgentService {
 
           if (hasColumnUpdates) {
             await tx.update(agentsTable).set(updateData).where(aliveFilter)
-            await this.syncSettingsToSessions(tx, id, rawOldAgent, columnUpdates)
-          }
-          if (hasTagUpdate) {
-            await tagService.syncEntityTagsWithin(tx, 'agent', id, tagIds)
+            await this.syncSettingsToSessions(tx, id, rawOldAgent, updates)
           }
         }),
       defaultHandlersFor('Agent', id)
@@ -421,12 +330,11 @@ export class AgentService {
       return false
     }
 
-    // Wrap tag/pin purge + agent delete in one transaction so a partial delete
+    // Wrap pin purge + agent delete in one transaction so a partial delete
     // cannot leave dangling cross-entity rows behind.
     const result = await withSqliteErrors(
       async () =>
         database.transaction(async (tx) => {
-          await tagService.purgeForEntity(tx, 'agent', id)
           await pinService.purgeForEntity(tx, 'agent', id)
           return tx.delete(agentsTable).where(eq(agentsTable.id, id))
         }),

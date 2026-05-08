@@ -6,7 +6,6 @@ import { userModelTable } from '@data/db/schemas/userModel'
 import { userProviderTable } from '@data/db/schemas/userProvider'
 import { agentService } from '@data/services/AgentService'
 import { pinService } from '@data/services/PinService'
-import { ErrorCode } from '@shared/data/api'
 import { createUniqueModelId } from '@shared/data/types/model'
 import { setupTestDatabase } from '@test-helpers/db'
 import { and, eq } from 'drizzle-orm'
@@ -152,24 +151,6 @@ describe('AgentService', () => {
       const remaining = await pinService.listByEntityType('agent')
       expect(remaining.map((p) => p.entityId)).toEqual([otherPin.entityId])
     })
-
-    it('purges agent tag bindings on delete (entity_tag has no FK to agent)', async () => {
-      await seedTags()
-      const created = await agentService.createAgent({
-        type: 'claude-code',
-        name: 'Tagged Agent',
-        model: 'claude-3-5-sonnet',
-        tagIds: ['33333333-3333-4333-8333-333333333333']
-      })
-
-      await agentService.deleteAgent(created.id)
-
-      const bindings = await dbh.db
-        .select()
-        .from(entityTagTable)
-        .where(and(eq(entityTagTable.entityType, 'agent'), eq(entityTagTable.entityId, created.id)))
-      expect(bindings).toHaveLength(0)
-    })
   })
 
   describe('listAgents', () => {
@@ -201,7 +182,7 @@ describe('AgentService', () => {
       expect(names).toEqual([...names].sort())
     })
 
-    it('embeds bound tags in each row', async () => {
+    it('does not expose stale tag bindings in agent rows', async () => {
       const { id: taggedId } = await insertAgent({ id: 'agent_tag_test_1', name: 'tagged' })
       const { id: untaggedId } = await insertAgent({ id: 'agent_tag_test_2', name: 'untagged' })
       await dbh.db.insert(tagTable).values([
@@ -217,8 +198,10 @@ describe('AgentService', () => {
 
       const tagged = agents.find((agent) => agent.id === taggedId)
       const untagged = agents.find((agent) => agent.id === untaggedId)
-      expect(tagged?.tags.map((tag) => tag.name)).toEqual(['play', 'work'])
-      expect(untagged?.tags).toEqual([])
+      expect(tagged).toBeDefined()
+      expect(untagged).toBeDefined()
+      expect('tags' in (tagged as object)).toBe(false)
+      expect('tags' in (untagged as object)).toBe(false)
     })
 
     it('embeds modelName resolved from user_model', async () => {
@@ -251,7 +234,7 @@ describe('AgentService', () => {
       expect(agents.map((agent) => agent.id).sort()).toEqual(['agent_search_1', 'agent_search_2'])
     })
 
-    it('filters by tagIds with union semantics', async () => {
+    it('ignores legacy tagIds list options if a stale caller passes them', async () => {
       await insertAgent({ id: 'agent_uni_1', name: 'work-only' })
       await insertAgent({ id: 'agent_uni_2', name: 'play-only' })
       await insertAgent({ id: 'agent_uni_3', name: 'both' })
@@ -269,15 +252,20 @@ describe('AgentService', () => {
 
       const { agents, total } = await agentService.listAgents({
         tagIds: ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']
-      })
+      } as never)
 
-      expect(agents.map((agent) => agent.id).sort()).toEqual(['agent_uni_1', 'agent_uni_2', 'agent_uni_3'])
-      expect(total).toBe(3)
+      expect(agents.map((agent) => agent.id).sort()).toEqual([
+        'agent_uni_1',
+        'agent_uni_2',
+        'agent_uni_3',
+        'agent_uni_4'
+      ])
+      expect(total).toBe(4)
     })
   })
 
-  describe('tag binding via create/update', () => {
-    it('createAgent persists tagIds in entity_tag inside the same transaction', async () => {
+  describe('legacy tagIds inputs', () => {
+    it('createAgent ignores legacy tagIds and does not expose tags', async () => {
       await seedTags()
 
       const created = await agentService.createAgent({
@@ -285,79 +273,42 @@ describe('AgentService', () => {
         name: 'with-tags',
         model: 'claude-3-5-sonnet',
         tagIds: ['33333333-3333-4333-8333-333333333333']
-      })
+      } as never)
 
-      expect(created.tags.map((tag) => tag.id)).toEqual(['33333333-3333-4333-8333-333333333333'])
+      expect('tags' in created).toBe(false)
 
       const bindings = await dbh.db
         .select()
         .from(entityTagTable)
         .where(and(eq(entityTagTable.entityType, 'agent'), eq(entityTagTable.entityId, created.id)))
-      expect(bindings).toHaveLength(1)
+      expect(bindings).toHaveLength(0)
     })
 
-    it('updateAgent with tagIds replaces existing bindings', async () => {
+    it('updateAgent ignores legacy tagIds and leaves existing stale rows untouched', async () => {
       await seedTags()
       const created = await agentService.createAgent({
         type: 'claude-code',
         name: 'replace-tags',
-        model: 'claude-3-5-sonnet',
-        tagIds: ['33333333-3333-4333-8333-333333333333']
+        model: 'claude-3-5-sonnet'
+      })
+      await dbh.db.insert(entityTagTable).values({
+        entityType: 'agent',
+        entityId: created.id,
+        tagId: '33333333-3333-4333-8333-333333333333'
       })
 
       const updated = await agentService.updateAgent(created.id, {
         tagIds: ['44444444-4444-4444-8444-444444444444']
-      })
+      } as never)
 
-      expect(updated?.tags.map((tag) => tag.id)).toEqual(['44444444-4444-4444-8444-444444444444'])
-    })
-
-    it('updateAgent with empty tagIds clears all bindings', async () => {
-      await seedTags()
-      const created = await agentService.createAgent({
-        type: 'claude-code',
-        name: 'clear-tags',
-        model: 'claude-3-5-sonnet',
-        tagIds: ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444']
-      })
-
-      const cleared = await agentService.updateAgent(created.id, { tagIds: [] })
-
-      expect(cleared?.tags).toEqual([])
-      const bindings = await dbh.db
-        .select()
-        .from(entityTagTable)
-        .where(and(eq(entityTagTable.entityType, 'agent'), eq(entityTagTable.entityId, created.id)))
-      expect(bindings).toHaveLength(0)
-    })
-
-    it('does not write tag bindings when the agent disappears after the precheck', async () => {
-      await seedTags()
-      const created = await agentService.createAgent({
-        type: 'claude-code',
-        name: 'concurrent-delete',
-        model: 'claude-3-5-sonnet'
-      })
-      const existing = await agentService.getAgent(created.id)
-      expect(existing).not.toBeNull()
-      await dbh.db.delete(agentTable).where(eq(agentTable.id, created.id))
-
-      const getAgentSpy = vi.spyOn(agentService, 'getAgent').mockResolvedValueOnce(existing)
-      try {
-        await expect(
-          agentService.updateAgent(created.id, {
-            tagIds: ['44444444-4444-4444-8444-444444444444']
-          })
-        ).rejects.toMatchObject({ code: ErrorCode.NOT_FOUND })
-      } finally {
-        getAgentSpy.mockRestore()
-      }
+      expect(updated).not.toBeNull()
+      expect('tags' in (updated as object)).toBe(false)
 
       const bindings = await dbh.db
         .select()
         .from(entityTagTable)
         .where(and(eq(entityTagTable.entityType, 'agent'), eq(entityTagTable.entityId, created.id)))
-      expect(bindings).toHaveLength(0)
+      expect(bindings.map((binding) => binding.tagId)).toEqual(['33333333-3333-4333-8333-333333333333'])
     })
   })
 })

@@ -12,7 +12,7 @@ import type { EntityTagsResult, TagListResult } from './types'
 // EntityType includes more domains than the resource library exposes. Keep the
 // supported subset local so renderer callers don't accidentally fire tag reads
 // for a resource type that has no entity_tag contract.
-const SUPPORTED_ENTITY_TYPES: readonly ResourceType[] = ['assistant', 'agent', 'skill'] as const
+const SUPPORTED_ENTITY_TYPES: readonly ResourceType[] = ['assistant'] as const
 
 function isSupportedEntityType(type: ResourceType): type is Extract<TaggableEntityType, ResourceType> {
   return SUPPORTED_ENTITY_TYPES.includes(type)
@@ -31,7 +31,8 @@ export function useTagList(): TagListResult {
 }
 
 /**
- * Tags bound to a specific entity (assistant today; agent/skill pending enum extension).
+ * Tags bound to a specific entity. The resource library currently exposes user
+ * tags for assistants only.
  *
  * When `entityType` is not yet supported, returns an empty result without firing
  * a network request, keeping hook order stable across renders.
@@ -89,9 +90,7 @@ export function useTagMutations() {
 // Map a taggable entity type to the resource list path whose cards may render
 // the bound tag chips. Keep this aligned with `SUPPORTED_ENTITY_TYPES` above.
 const LIST_PATH_BY_ENTITY: Partial<Record<TaggableEntityType, ConcreteApiPaths>> = {
-  assistant: '/assistants',
-  agent: '/agents',
-  skill: '/skills'
+  assistant: '/assistants'
 }
 
 export function useSyncEntityTags() {

@@ -8,7 +8,6 @@
 
 import * as z from 'zod'
 
-import { TagIdSchema, TagSchema } from '../../types/tag'
 import type { OffsetPaginationResponse } from '../apiTypes'
 
 // ============================================================================
@@ -141,13 +140,6 @@ export const AgentEntitySchema = AgentBaseSchema.extend({
   createdAt: z.string(),
   updatedAt: z.string(),
   /**
-   * Tags bound to this agent. Embedded by `AgentService.list` / `getAgent`
-   * via inline JOIN on `entity_tag`. Writes use `tagIds` on Create/Update
-   * DTOs; the read shape carries full Tag rows so the UI can render
-   * names + colors without a follow-up `/tags` round-trip.
-   */
-  tags: z.array(TagSchema),
-  /**
    * Human-readable primary model name resolved from `user_model.name` at read
    * time. Edits still go through the `model` UniqueModelId field.
    */
@@ -236,11 +228,7 @@ export const InstalledSkillSchema = z.strictObject({
   sourceUrl: z.string().nullable(),
   namespace: z.string().nullable(),
   author: z.string().nullable(),
-  /**
-   * User-defined global tags bound through `entity_tag`.
-   * Skill metadata tags from SKILL.md are exposed separately as `sourceTags`.
-   */
-  tags: z.array(TagSchema),
+  /** Skill metadata tags from SKILL.md. */
   sourceTags: z.array(z.string()).optional(),
   contentHash: z.string(),
   isEnabled: z.boolean(),
@@ -253,27 +241,15 @@ export type InstalledSkill = z.infer<typeof InstalledSkillSchema>
 // Agent DTOs (derived via .pick() from AgentEntitySchema — Rule C)
 // ============================================================================
 
-/**
- * Shared tag-binding field for Create / Update DTOs. Mirrors the
- * `mcpServerIds` / `knowledgeBaseIds` semantics on assistants:
- *   - `undefined` → leave existing bindings untouched
- *   - `[]`        → clear all bindings
- *   - `[...ids]`  → replace bindings with this exact set
- */
-const AgentTagIdsField = z.array(TagIdSchema).optional()
-
 // accessiblePaths is optional at create time — AgentService.computeWorkspacePaths()
 // fills the default from the agent's workspace path, which is the single runtime source.
 export const CreateAgentSchema = AgentEntitySchema.pick({ type: true, ...AGENT_MUTABLE_FIELDS }).extend({
-  accessiblePaths: z.array(z.string()).optional(),
-  tagIds: AgentTagIdsField
+  accessiblePaths: z.array(z.string()).optional()
 })
 export type CreateAgentDto = z.infer<typeof CreateAgentSchema>
 
 // Update picks directly from the entity (not from Create) to avoid .default([]) bleeding into partial updates.
-export const UpdateAgentSchema = AgentEntitySchema.pick(AGENT_MUTABLE_FIELDS)
-  .partial()
-  .extend({ tagIds: AgentTagIdsField })
+export const UpdateAgentSchema = AgentEntitySchema.pick(AGENT_MUTABLE_FIELDS).partial()
 export type UpdateAgentDto = z.infer<typeof UpdateAgentSchema>
 
 // ============================================================================
@@ -320,18 +296,13 @@ export const AGENTS_DEFAULT_LIMIT = 100
 export const AGENTS_MAX_LIMIT = 500
 
 /**
- * Query parameters for `GET /agents`. Mirrors the assistants list contract:
+ * Query parameters for `GET /agents`.
  * - `search` LIKEs against `name` OR `description` (case-insensitive,
  *   wildcards in the raw input are escaped server-side).
- * - `tagIds` filters to agents bound to ANY of the given tags (union /
- *   OR semantics, matches the resource-library chip picker).
- * - `search` and `tagIds` compose with AND.
  */
 export const ListAgentsQuerySchema = z.strictObject({
   /** Free-text match against name OR description (case-insensitive LIKE). */
   search: z.string().trim().min(1).optional(),
-  /** Return agents bound to ANY of these tag ids (union). */
-  tagIds: z.array(TagIdSchema).min(1).optional(),
   /** Positive integer, defaults to {@link AGENTS_DEFAULT_PAGE}. */
   page: z.int().positive().default(AGENTS_DEFAULT_PAGE),
   /** Positive integer, max {@link AGENTS_MAX_LIMIT}, defaults to {@link AGENTS_DEFAULT_LIMIT}. */
@@ -348,13 +319,10 @@ export type ListAgentsQuery = z.output<typeof ListAgentsQuerySchema>
  * SQL layer:
  * - `agentId` only controls per-agent `isEnabled` decoration.
  * - `search` LIKEs against `name` OR `description`.
- * - `tagIds` filters skills bound to ANY of the given global tags.
- * - `search` and `tagIds` compose with AND.
  */
 export const ListSkillsQuerySchema = z.strictObject({
   agentId: z.string().min(1).optional(),
-  search: z.string().trim().min(1).optional(),
-  tagIds: z.array(TagIdSchema).min(1).optional()
+  search: z.string().trim().min(1).optional()
 })
 export type ListSkillsQueryParams = z.input<typeof ListSkillsQuerySchema>
 export type ListSkillsQuery = z.output<typeof ListSkillsQuerySchema>
