@@ -1,5 +1,6 @@
 import { dataApiService } from '@data/DataApiService'
 import { useMutation, useQuery } from '@data/hooks/useDataApi'
+import { DataApiError, ErrorCode } from '@shared/data/api'
 import type { ConcreteApiPaths } from '@shared/data/api/apiTypes'
 import type { TaggableEntityType } from '@shared/data/api/schemas/tags'
 import type { Tag } from '@shared/data/types/tag'
@@ -178,9 +179,11 @@ export function useEnsureTags() {
           })
           resolved.push(created)
         } catch (e) {
-          // Likely a unique-constraint race. The reactive hook's snapshot won't
-          // reflect the winner's insert until the next render, so pull fresh
-          // tags imperatively for this one-shot lookup.
+          if (!(e instanceof DataApiError) || e.code !== ErrorCode.CONFLICT) throw e
+
+          // Unique-constraint race: the reactive hook's snapshot won't reflect
+          // the winner's insert until the next render, so pull fresh tags
+          // imperatively for this one-shot lookup.
           const fresh = await dataApiService.get('/tags')
           const hit = Array.isArray(fresh) ? fresh.find((t) => t.name === spec.name) : undefined
           if (hit) {
