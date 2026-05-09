@@ -318,6 +318,17 @@
       "success": "成功偵測到 Git Bash！",
       "tooltip": "在 Windows 上執行 Agent 需要 Git Bash。如未安裝，請從 git-scm.com 下載安裝。"
     },
+    "shell": {
+      "gitBash": "Git Bash",
+      "label": "終端",
+      "powershell": "Windows PowerShell",
+      "powershellBuiltInHint": "使用內建的 Windows PowerShell 5.1。",
+      "pwsh": "PowerShell 7",
+      "pwshDetected": "已偵測到 PowerShell 7，可以使用。",
+      "pwshNotDetected": "未安裝",
+      "pwshNotInstalled": "未安裝 PowerShell 7。請從 github.com/PowerShell/PowerShell 下載安裝。",
+      "tooltip": "選擇 Agent 執行命令時使用的終端 Shell。"
+    },
     "input": {
       "placeholder": "在這裡輸入您的訊息，使用 {{key}} 傳送 - @ 選擇路徑，/ 選擇命令",
       "soul_placeholder": "幫我連接微信"

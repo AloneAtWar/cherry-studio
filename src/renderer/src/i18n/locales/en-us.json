@@ -318,6 +318,17 @@
       "success": "Git Bash detected successfully!",
       "tooltip": "Git Bash is required to run agents on Windows. Install from git-scm.com if not available."
     },
+    "shell": {
+      "gitBash": "Git Bash",
+      "label": "Terminal",
+      "powershell": "Windows PowerShell",
+      "powershellBuiltInHint": "Uses the built-in Windows PowerShell 5.1.",
+      "pwsh": "PowerShell 7",
+      "pwshDetected": "PowerShell 7 detected and ready.",
+      "pwshNotDetected": "not installed",
+      "pwshNotInstalled": "PowerShell 7 is not installed. Install from github.com/PowerShell/PowerShell.",
+      "tooltip": "Select which terminal shell the agent uses to run commands."
+    },
     "input": {
       "placeholder": "Enter your message here, send with {{key}} - @ select path, / select command",
       "soul_placeholder": "Help me connect to Telegram"

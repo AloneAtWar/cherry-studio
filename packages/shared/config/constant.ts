@@ -249,8 +249,10 @@ export enum terminalApps {
   // Windows terminals
   windowsTerminal = 'WindowsTerminal',
   powershell = 'PowerShell',
+  pwsh = 'pwsh',
   cmd = 'CMD',
-  wsl = 'WSL'
+  wsl = 'WSL',
+  gitbash = 'GitBash'
 }
 
 export interface TerminalConfig {
@@ -309,11 +311,19 @@ export const WINDOWS_TERMINALS: TerminalConfig[] = [
   },
   {
     id: terminalApps.powershell,
-    name: 'PowerShell'
+    name: 'Windows PowerShell'
+  },
+  {
+    id: terminalApps.pwsh,
+    name: 'PowerShell 7'
   },
   {
     id: terminalApps.windowsTerminal,
     name: 'Windows Terminal'
+  },
+  {
+    id: terminalApps.gitbash,
+    name: 'Git Bash'
   },
   {
     id: terminalApps.wsl,
@@ -340,10 +350,18 @@ export const WINDOWS_TERMINALS_WITH_COMMANDS: TerminalConfigWithCommand[] = [
   },
   {
     id: terminalApps.powershell,
-    name: 'PowerShell',
+    name: 'Windows PowerShell',
     command: (_: string, fullCommand: string) => ({
       command: 'powershell',
-      args: ['-NoExit', '-Command', `& "${fullCommand}"`]
+      args: ['-NoExit', '-Command', `& cmd /c "${fullCommand}"`]
+    })
+  },
+  {
+    id: terminalApps.pwsh,
+    name: 'PowerShell 7',
+    command: (_: string, fullCommand: string) => ({
+      command: 'pwsh',
+      args: ['-NoExit', '-Command', `& cmd /c "${fullCommand}"`]
     })
   },
   {
@@ -360,6 +378,14 @@ export const WINDOWS_TERMINALS_WITH_COMMANDS: TerminalConfigWithCommand[] = [
     command: (_: string, fullCommand: string) => ({
       command: 'wsl',
       args: ['bash', '-c', `cmd.exe /c '${fullCommand}' ; read -p 'Press Enter to exit'`]
+    })
+  },
+  {
+    id: terminalApps.gitbash,
+    name: 'Git Bash',
+    command: (_: string, fullCommand: string) => ({
+      command: 'bash',
+      args: ['--login', '-i', '-c', `${fullCommand}; exec bash`]
     })
   },
   {

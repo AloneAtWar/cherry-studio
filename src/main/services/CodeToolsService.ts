@@ -6,8 +6,15 @@ import { loggerService } from '@logger'
 import { isMac, isWin } from '@main/constant'
 import { removeEnvProxy } from '@main/utils'
 import { isUserInChina } from '@main/utils/ipService'
-import { findCommandInShellEnv, getBinaryName, getBinaryPath, isBinaryExists } from '@main/utils/process'
-import getShellEnv from '@main/utils/shell-env'
+import {
+  findCommandInShellEnv,
+  findPowerShell,
+  findPwsh,
+  getBinaryName,
+  getBinaryPath,
+  isBinaryExists
+} from '@main/utils/process'
+import getShellEnv, { getPowerShellProfileEnvironment } from '@main/utils/shell-env'
 import type { TerminalConfig, TerminalConfigWithCommand } from '@shared/config/constant'
 import {
   codeTools,
@@ -445,19 +452,42 @@ class CodeToolsService {
           return terminal
 
         case terminalApps.powershell:
-          // Check for PowerShell in PATH
+          // Check for Windows PowerShell 5.1
           try {
             await execAsync('powershell -Command "Get-Host"', {
               timeout: 3000
             })
             return terminal
           } catch {
-            try {
-              await execAsync('pwsh -Command "Get-Host"', { timeout: 3000 })
-              return terminal
-            } catch {
-              return null
+            return null
+          }
+
+        case terminalApps.pwsh:
+          // Check for PowerShell 7+
+          try {
+            await execAsync('pwsh -Command "Get-Host"', { timeout: 3000 })
+            return terminal
+          } catch {
+            return null
+          }
+
+        case terminalApps.gitbash:
+          // Check for Git Bash (bash.exe from Git for Windows)
+          try {
+            const gitBashPaths = [
+              'C:\\Program Files\\Git\\bin\\bash.exe',
+              'C:\\Program Files (x86)\\Git\\bin\\bash.exe'
+            ]
+            for (const bashPath of gitBashPaths) {
+              if (fs.existsSync(bashPath)) {
+                return { ...terminal, customPath: bashPath }
+              }
             }
+            // Fallback: check if bash is in PATH (Git Bash adds itself to PATH)
+            await execAsync('where bash', { timeout: 3000 })
+            return terminal
+          } catch {
+            return null
           }
 
         case terminalApps.windowsTerminal:
@@ -916,6 +946,25 @@ class CodeToolsService {
       }
     }
 
+    // Load PowerShell profile environment when using a PowerShell terminal
+    if (isWin && (options.terminal === terminalApps.powershell || options.terminal === terminalApps.pwsh)) {
+      try {
+        const psExePath = options.terminal === terminalApps.pwsh ? findPwsh() : findPowerShell()
+        if (psExePath) {
+          const psProfileEnv = await getPowerShellProfileEnvironment(psExePath)
+          // Merge profile env vars without overwriting explicitly set tool env vars
+          for (const [key, value] of Object.entries(psProfileEnv)) {
+            if (!(key in env)) {
+              env[key] = value
+            }
+          }
+          logger.info(`Loaded PowerShell profile environment (${Object.keys(psProfileEnv).length} vars)`)
+        }
+      } catch (error) {
+        logger.warn('Failed to load PowerShell profile environment:', error as Error)
+      }
+    }
+
     // Select different terminal based on operating system
     const platform = process.platform
     let terminalCommand: string
@@ -1117,23 +1166,22 @@ class CodeToolsService {
         break
       }
       case 'win32': {
-        // Windows - Use temp bat file for debugging
+        // Windows - Use temp script file for debugging
         const envPrefix = buildEnvPrefix(true)
         const command = envPrefix ? `${envPrefix} && ${baseCommand}` : baseCommand
 
-        // Create temp bat file for debugging and avoid complex command line escaping issues
+        // Create temp script file for debugging and avoid complex command line escaping issues
         const tempDir = path.join(os.tmpdir(), 'cherrystudio')
         const timestamp = Date.now()
-        const batFileName = `launch_${cliTool}_${timestamp}.bat`
-        const batFilePath = path.join(tempDir, batFileName)
 
         // Ensure temp directory exists
         if (!fs.existsSync(tempDir)) {
           fs.mkdirSync(tempDir, { recursive: true })
         }
 
-        // Escape special characters in paths for Windows batch scripting
-        // Using double quotes for compatibility with CMD
+        // Generate CMD bat file (all terminals execute via cmd /c for interactive CLI compatibility)
+        const batFileName = `launch_${cliTool}_${timestamp}.bat`
+        const scriptFilePath = path.join(tempDir, batFileName)
 
         // Build bat file content, including debug information
         // Use labels and goto to handle errors properly (fixes CMD control-flow issue)
@@ -1179,12 +1227,10 @@ class CodeToolsService {
           'pause'
         ].join('\r\n')
 
-        // Write to bat file
         try {
-          fs.writeFileSync(batFilePath, batContent, 'utf8')
-          // Set restrictive permissions for bat file
-          fs.chmodSync(batFilePath, 0o600)
-          logger.info(`Created temp bat file: ${batFilePath}`)
+          fs.writeFileSync(scriptFilePath, batContent, 'utf8')
+          fs.chmodSync(scriptFilePath, 0o600)
+          logger.info(`Created temp bat file: ${scriptFilePath}`)
         } catch (error) {
           logger.error(`Failed to create bat file: ${error}`)
           throw new Error(`Failed to create launch script: ${error}`)
@@ -1195,8 +1241,8 @@ class CodeToolsService {
         logger.info(`Using terminal: ${terminalConfig.name} (${terminalConfig.id})`)
 
         // Get command and args from terminal configuration
-        // Pass the bat file path as the command to execute
-        const fullCommand = batFilePath
+        // Pass the script file path as the command to execute
+        const fullCommand = scriptFilePath
         const { command: cmd, args } = terminalConfig.command(directory, fullCommand)
 
         // Override if it's a custom terminal with a custom path
@@ -1209,20 +1255,20 @@ class CodeToolsService {
         }
 
         // Add to cleanup set
-        CodeToolsService.pendingBatCleanups.add(batFilePath)
+        CodeToolsService.pendingBatCleanups.add(scriptFilePath)
 
         // Register exit handler only once (using process.once to avoid accumulation)
         if (!CodeToolsService.exitCleanupRegistered) {
           process.once('exit', () => {
-            // Clean up all remaining bat files on process exit
+            // Clean up all remaining script files on process exit
             for (const filePath of CodeToolsService.pendingBatCleanups) {
               try {
                 if (fs.existsSync(filePath)) {
                   fs.unlinkSync(filePath)
-                  logger.debug(`Cleaned up temp bat file on exit: ${filePath}`)
+                  logger.debug(`Cleaned up temp script file on exit: ${filePath}`)
                 }
               } catch (error) {
-                logger.warn(`Failed to cleanup temp bat file: ${error}`)
+                logger.warn(`Failed to cleanup temp script file: ${error}`)
               }
             }
             CodeToolsService.pendingBatCleanups.clear()
@@ -1233,14 +1279,14 @@ class CodeToolsService {
         // Set timeout for cleanup (normal case - file deleted after 60 seconds)
         const cleanup = () => {
           try {
-            if (fs.existsSync(batFilePath)) {
-              fs.unlinkSync(batFilePath)
-              logger.debug(`Cleaned up temp bat file: ${batFilePath}`)
+            if (fs.existsSync(scriptFilePath)) {
+              fs.unlinkSync(scriptFilePath)
+              logger.debug(`Cleaned up temp script file: ${scriptFilePath}`)
             }
             // Remove from pending set
-            CodeToolsService.pendingBatCleanups.delete(batFilePath)
+            CodeToolsService.pendingBatCleanups.delete(scriptFilePath)
           } catch (error) {
-            logger.warn(`Failed to cleanup temp bat file: ${error}`)
+            logger.warn(`Failed to cleanup temp script file: ${error}`)
           }
         }
 

@@ -66,6 +66,7 @@ const PopupContainer: React.FC<Props> = ({ agent, afterSubmit, resolve }) => {
 
   const [form, setForm] = useState<BaseAgentForm>(() => buildAgentForm(agent))
   const [gitBashPathInfo, setGitBashPathInfo] = useState<GitBashPathInfo>({ path: null, source: null })
+  const [pwshDetected, setPwshDetected] = useState(false)
 
   useEffect(() => {
     if (open) {
@@ -87,7 +88,16 @@ const PopupContainer: React.FC<Props> = ({ agent, afterSubmit, resolve }) => {
     void checkGitBash()
   }, [checkGitBash])
 
+  useEffect(() => {
+    if (!isWin) return
+    window.api.system
+      .checkPwshAvailable()
+      .then(setPwshDetected)
+      .catch(() => setPwshDetected(false))
+  }, [])
+
   const selectedPermissionMode = form.configuration?.permission_mode ?? 'default'
+  const selectedShell = form.configuration?.default_shell ?? 'git_bash'
 
   const handlePickGitBash = useCallback(async () => {
     try {
@@ -171,6 +181,16 @@ const PopupContainer: React.FC<Props> = ({ agent, afterSubmit, resolve }) => {
         configuration: nextConfig
       }
     })
+  }, [])
+
+  const onShellChange = useCallback((value: string) => {
+    setForm((prev) => ({
+      ...prev,
+      configuration: {
+        ...AgentConfigurationSchema.parse(prev.configuration ?? {}),
+        default_shell: value as 'git_bash' | 'powershell' | 'pwsh'
+      }
+    }))
   }, [])
 
   const onNameChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
@@ -295,10 +315,20 @@ const PopupContainer: React.FC<Props> = ({ agent, afterSubmit, resolve }) => {
         return
       }
 
-      if (isWin && !gitBashPathInfo.path) {
-        window.toast.error(t('agent.gitBash.error.required', 'Git Bash path is required on Windows'))
-        loadingRef.current = false
-        return
+      if (isWin) {
+        const shell = form.configuration?.default_shell ?? 'git_bash'
+        if (shell === 'git_bash' && !gitBashPathInfo.path) {
+          window.toast.error(t('agent.gitBash.error.required', 'Git Bash path is required on Windows'))
+          loadingRef.current = false
+          return
+        }
+        if (shell === 'pwsh' && !pwshDetected) {
+          window.toast.error(
+            t('agent.shell.pwshNotDetected', 'PowerShell 7 not detected. Select Windows PowerShell instead.')
+          )
+          loadingRef.current = false
+          return
+        }
       }
 
       if (isEditing(agent)) {
@@ -361,7 +391,8 @@ const PopupContainer: React.FC<Props> = ({ agent, afterSubmit, resolve }) => {
       updateAgent,
       afterSubmit,
       addAgent,
-      gitBashPathInfo.path
+      gitBashPathInfo.path,
+      pwshDetected
     ]
   )
 
@@ -423,6 +454,33 @@ const PopupContainer: React.FC<Props> = ({ agent, afterSubmit, resolve }) => {
             {isWin && (
               <FormItem>
                 <div className="flex items-center gap-2">
+                  <Label>{t('agent.shell.label', 'Terminal')}</Label>
+                  <HelpTooltip
+                    title={t('agent.shell.tooltip', 'Select which terminal shell the agent uses to run commands.')}
+                  />
+                </div>
+                <Select
+                  value={selectedShell}
+                  onChange={onShellChange}
+                  style={{ width: '100%' }}
+                  options={[
+                    { value: 'git_bash', label: t('agent.shell.gitBash', 'Git Bash') },
+                    { value: 'powershell', label: t('agent.shell.powershell', 'Windows PowerShell') },
+                    {
+                      value: 'pwsh',
+                      label:
+                        t('agent.shell.pwsh', 'PowerShell 7') +
+                        (pwshDetected ? '' : ` (${t('agent.shell.pwshNotDetected', 'not installed')})`)
+                    }
+                  ]}
+                  optionLabelProp="label"
+                />
+              </FormItem>
+            )}
+
+            {isWin && selectedShell === 'git_bash' && (
+              <FormItem>
+                <div className="flex items-center gap-2">
                   <Label>
                     Git Bash <RequiredMark>*</RequiredMark>
                   </Label>
@@ -451,6 +509,27 @@ const PopupContainer: React.FC<Props> = ({ agent, afterSubmit, resolve }) => {
                 {gitBashPathInfo.path && gitBashPathInfo.source === 'auto' && (
                   <SourceHint>{t('agent.gitBash.autoDiscoveredHint', 'Auto-discovered')}</SourceHint>
                 )}
+              </FormItem>
+            )}
+
+            {isWin && selectedShell === 'powershell' && (
+              <FormItem>
+                <SourceHint>
+                  {t('agent.shell.powershellBuiltInHint', 'Uses the built-in Windows PowerShell 5.1.')}
+                </SourceHint>
+              </FormItem>
+            )}
+
+            {isWin && selectedShell === 'pwsh' && (
+              <FormItem>
+                <SourceHint>
+                  {pwshDetected
+                    ? t('agent.shell.pwshDetected', 'PowerShell 7 detected and ready.')
+                    : t(
+                        'agent.shell.pwshNotInstalled',
+                        'PowerShell 7 is not installed. Install from github.com/PowerShell/PowerShell.'
+                      )}
+                </SourceHint>
               </FormItem>
             )}
 
@@ -548,7 +627,7 @@ const PopupContainer: React.FC<Props> = ({ agent, afterSubmit, resolve }) => {
               type="primary"
               htmlType="submit"
               loading={loadingRef.current}
-              disabled={isWin && !gitBashPathInfo.path}>
+              disabled={isWin && selectedShell === 'git_bash' && !gitBashPathInfo.path}>
               {isEditing(agent) ? t('common.confirm') : t('common.add')}
             </Button>
           </FormFooter>

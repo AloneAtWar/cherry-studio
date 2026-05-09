@@ -90,7 +90,10 @@ export const AgentConfigurationSchema = z
 
     // Heartbeat
     heartbeat_enabled: z.boolean().optional(),
-    heartbeat_interval: z.number().optional() // minutes, default 30
+    heartbeat_interval: z.number().optional(), // minutes, default 30
+
+    // Terminal
+    default_shell: z.enum(['git_bash', 'powershell', 'pwsh']).optional()
   })
   .loose()
 

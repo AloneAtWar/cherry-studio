@@ -318,6 +318,17 @@
       "success": "成功检测到 Git Bash！",
       "tooltip": "在 Windows 上运行智能体需要 Git Bash。如果未安装，请从 git-scm.com 下载安装。"
     },
+    "shell": {
+      "gitBash": "Git Bash",
+      "label": "终端",
+      "powershell": "Windows PowerShell",
+      "powershellBuiltInHint": "使用内置的 Windows PowerShell 5.1。",
+      "pwsh": "PowerShell 7",
+      "pwshDetected": "已检测到 PowerShell 7，可以使用。",
+      "pwshNotDetected": "未安装",
+      "pwshNotInstalled": "未安装 PowerShell 7。请从 github.com/PowerShell/PowerShell 下载安装。",
+      "tooltip": "选择智能体运行命令时使用的终端 Shell。"
+    },
     "input": {
       "placeholder": "在这里输入消息，按 {{key}} 发送 - @ 选择路径， / 选择命令",
       "soul_placeholder": "帮我连接微信"
