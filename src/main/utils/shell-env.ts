@@ -152,10 +152,113 @@ function getWindowsEnvironment(): Record<string, string> {
  * the environment variables, or rejects with an error.
  */
 function getLoginShellEnvironment(): Promise<Record<string, string>> {
-  // On Windows, skip the shell spawn entirely — `cmd.exe /c set` just inherits
-  // the (potentially stale) parent process env. Instead, read the current PATH
-  // straight from the Windows registry.
+  // On Windows, try to source the user's Git Bash profile (~/.bash_profile,
+  // ~/.bashrc, etc.) so that tools like fnm/nvm/mise that modify PATH via
+  // shell init are visible. Falls back to registry-only PATH if Git Bash
+  // is not installed or the spawn fails.
   if (isWin) {
+    // Dynamic import to avoid circular dependency with process.ts
+    const { autoDiscoverGitBash } = require('./process') as { autoDiscoverGitBash: () => string | null }
+    const gitBash = autoDiscoverGitBash()
+    if (gitBash) {
+      return new Promise((resolve) => {
+        const homeDirectory =
+          process.env.HOME ||
+          process.env.USERPROFILE ||
+          (process.env.HOMEDRIVE ?? '') + (process.env.HOMEPATH ?? '') ||
+          os.homedir()
+
+        let settled = false
+        let timeoutId: NodeJS.Timeout | undefined
+
+        const cleanup = () => {
+          if (timeoutId) {
+            clearTimeout(timeoutId)
+            timeoutId = undefined
+          }
+        }
+
+        const resolveOnce = (value: Record<string, string>) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolve(value)
+        }
+
+        const fallback = () => {
+          logger.warn('Git Bash profile capture failed, falling back to registry environment')
+          resolveOnce(getWindowsEnvironment())
+        }
+
+        const child = spawn(gitBash, ['-ilc', 'env'], {
+          cwd: homeDirectory,
+          detached: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          shell: false
+        })
+
+        let output = ''
+        let errorOutput = ''
+
+        timeoutId = setTimeout(() => {
+          logger.warn(`Git Bash profile capture timed out after ${SHELL_ENV_TIMEOUT_MS}ms`)
+          child.kill()
+          fallback()
+        }, SHELL_ENV_TIMEOUT_MS)
+
+        child.stdout.on('data', (data) => {
+          output += data.toString()
+        })
+
+        child.stderr.on('data', (data) => {
+          errorOutput += data.toString()
+        })
+
+        child.on('error', (error) => {
+          logger.warn('Failed to spawn Git Bash for profile capture', error)
+          fallback()
+        })
+
+        child.on('close', (code) => {
+          if (settled) return
+
+          if (code !== 0) {
+            logger.warn('Git Bash profile capture exited non-zero', { code, stderr: errorOutput.trim() })
+            return fallback()
+          }
+
+          const env: Record<string, string> = {}
+          const lines = output.split(/\r?\n/)
+          for (const line of lines) {
+            const trimmed = line.trim()
+            if (!trimmed) continue
+            const sep = trimmed.indexOf('=')
+            if (sep > 0) {
+              env[trimmed.substring(0, sep)] = trimmed.substring(sep + 1)
+            }
+          }
+
+          if (Object.keys(env).length === 0) {
+            logger.warn('Git Bash profile capture returned empty env, falling back')
+            return fallback()
+          }
+
+          // Merge registry PATH on top so system-level changes are reflected
+          const registryPath = readWindowsRegistryPath(env)
+          if (registryPath) {
+            const pathKeys = Object.keys(env).filter((k) => k.toLowerCase() === 'path')
+            for (const key of pathKeys) {
+              env[key] = registryPath
+            }
+          }
+
+          appendCherryBinToPath(env)
+          logger.info('Successfully captured Git Bash profile environment')
+          resolveOnce(env)
+        })
+      })
+    }
+
     return Promise.resolve(getWindowsEnvironment())
   }
 
