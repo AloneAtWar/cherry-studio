@@ -576,6 +576,18 @@
         }
       }
     },
+    "shell": {
+      "gitBash": "Git Bash",
+      "gitRequiredMessage": "运行时需要 Git for Windows 支持。请从 https://git-scm.com 安装，或选择其他终端。",
+      "gitRequiredTitle": "需要 Git",
+      "label": "终端",
+      "powershell": "Windows PowerShell",
+      "powershellBuiltInHint": "所有 Windows 系统自带（Windows PowerShell 5.x），无需额外安装。",
+      "pwsh": "PowerShell 7",
+      "pwshDetected": "已检测到 PowerShell 7",
+      "pwshNotDetected": "未检测到 PowerShell 7，请从 github.com/PowerShell/PowerShell 安装，或选择「Windows PowerShell」。",
+      "tooltip": "选择智能体执行命令时使用的终端。"
+    },
     "sidebar_title": "智能体",
     "todo": {
       "mock": {

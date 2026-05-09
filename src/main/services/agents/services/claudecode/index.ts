@@ -38,9 +38,9 @@ import {
 } from '@main/services/proxy/nodeProxy'
 import { toAsarUnpackedPath } from '@main/utils'
 import { getAppLanguage } from '@main/utils/language'
-import { autoDiscoverGitBash, getBinaryPath } from '@main/utils/process'
+import { autoDiscoverGitBash, findPowerShell, findPwsh, getBinaryPath } from '@main/utils/process'
 import { rtkRewrite } from '@main/utils/rtk'
-import getLoginShellEnvironment from '@main/utils/shell-env'
+import getLoginShellEnvironment, { getPowerShellProfileEnvironment } from '@main/utils/shell-env'
 import {
   CHANNEL_SECURITY_PROMPT,
   GLOBALLY_DISALLOWED_TOOLS,
@@ -181,8 +181,46 @@ class ClaudeCodeService implements AgentServiceInterface {
 
     const loginShellEnv = await getLoginShellEnvironment()
 
-    // Auto-discover Git Bash path on Windows (already logs internally)
+    // Read user's terminal selection
+    const shellPref = session.configuration?.default_shell ?? 'git_bash'
+    const enablePwsh = (shellPref === 'powershell' || shellPref === 'pwsh') && isWin
+
+    // Auto-discover Git Bash path on Windows (SDK hard-dependency via _Q6())
     const customGitBashPath = isWin ? autoDiscoverGitBash() : null
+
+    // SDK requires bash.exe on Windows — only block when using Git Bash mode.
+    // When PowerShell mode is active, the SDK still needs bash.exe internally for
+    // hooks, but the user didn't opt into that dependency — log a warning instead.
+    if (isWin && !customGitBashPath) {
+      if (shellPref === 'git_bash') {
+        throw new Error(
+          'Git for Windows is required for the agent runtime. ' +
+            'Please install Git for Windows from https://git-scm.com or select "Windows PowerShell" as the terminal.'
+        )
+      }
+      logger.warn(
+        'Git Bash not found — SDK hooks that depend on bash may not work. ' +
+          'Consider installing Git for Windows for full compatibility.'
+      )
+    }
+
+    // Validate pwsh availability when explicitly selected
+    if (enablePwsh && shellPref === 'pwsh') {
+      const pwshPath = findPwsh()
+      if (!pwshPath) {
+        throw new Error('PowerShell 7 not found. Please install PowerShell 7 or select "Windows PowerShell" instead.')
+      }
+    }
+
+    // Capture PowerShell profile environment (PATH, env vars, aliases from $PROFILE)
+    let psProfileEnv: Record<string, string> = {}
+    if (enablePwsh) {
+      const psExePath = shellPref === 'pwsh' ? findPwsh() : findPowerShell()
+      if (psExePath) {
+        psProfileEnv = await getPowerShellProfileEnvironment(psExePath, loginShellEnv)
+      }
+    }
+
     const bunPath = await getBinaryPath('bun')
 
     // Claude Agent SDK builds the final endpoint as `${ANTHROPIC_BASE_URL}/v1/messages`.
@@ -198,8 +236,17 @@ class ClaudeCodeService implements AgentServiceInterface {
     }
     const anthropicBaseUrl = resolveAnthropicBaseUrl()
 
+    // Normalize psProfileEnv keys to match loginShellEnv casing.
+    // Prevents duplicate PATH/Path keys that cause stale values on Windows.
+    const normalizedPsEnv: Record<string, string> = {}
+    for (const [key, value] of Object.entries(psProfileEnv)) {
+      const existingKey = Object.keys(loginShellEnv).find((k) => k.toLowerCase() === key.toLowerCase())
+      normalizedPsEnv[existingKey ?? key] = value
+    }
+
     const env = {
       ...loginShellEnv,
+      ...normalizedPsEnv,
       ...getProxyEnvironment(process.env),
       // prevent claude agent sdk using bedrock api
       CLAUDE_CODE_USE_BEDROCK: '0',
@@ -225,7 +272,8 @@ class ClaudeCodeService implements AgentServiceInterface {
       CLAUDE_CONFIG_DIR: application.getPath('feature.agents.claude.root'),
       ENABLE_TOOL_SEARCH: 'auto',
       CHERRY_STUDIO_BUN_PATH: bunPath,
-      ...(customGitBashPath ? { CLAUDE_CODE_GIT_BASH_PATH: customGitBashPath } : {})
+      ...(customGitBashPath ? { CLAUDE_CODE_GIT_BASH_PATH: customGitBashPath } : {}),
+      ...(enablePwsh ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {})
     }
 
     // Merge user-defined environment variables from session configuration
@@ -244,6 +292,7 @@ class ClaudeCodeService implements AgentServiceInterface {
         'CLAUDE_CONFIG_DIR',
         'CLAUDE_CODE_USE_BEDROCK',
         'CLAUDE_CODE_GIT_BASH_PATH',
+        'CLAUDE_CODE_USE_POWERSHELL_TOOL',
         'CHERRY_STUDIO_NODE_PROXY_RULES',
         'CHERRY_STUDIO_NODE_PROXY_BYPASS_RULES',
         'NODE_OPTIONS',
@@ -256,7 +305,9 @@ class ClaudeCodeService implements AgentServiceInterface {
         if (BLOCKED_ENV_KEYS.has(upperKey)) {
           logger.warn('Blocked user env var override for system-critical variable', { key })
         } else if (typeof value === 'string') {
-          env[key] = value
+          // Normalize key casing to match existing env (prevents PATH/Path duplicates on Windows)
+          const existingKey = Object.keys(env).find((k) => k.toLowerCase() === key.toLowerCase())
+          env[existingKey ?? key] = value
         }
       }
     }
@@ -546,7 +597,11 @@ class ClaudeCodeService implements AgentServiceInterface {
         ...GLOBALLY_DISALLOWED_TOOLS,
         ...(soulEnabled ? SOUL_MODE_DISALLOWED_TOOLS : []),
         // Cherry Assistant is a read-only guide; it should not ask users questions via tool
-        ...(isAssistant ? ['AskUserQuestion'] : [])
+        ...(isAssistant ? ['AskUserQuestion'] : []),
+        // When PowerShell selected, remove agent-visible Bash tool.
+        // This only disables the tool the agent can invoke — SDK's internal
+        // bash (used by hooks) continues to work independently.
+        ...(enablePwsh ? ['Bash'] : [])
       ],
       ...(thinkingOptions?.effort ? { effort: thinkingOptions.effort } : {}),
       ...(thinkingOptions?.thinking ? { thinking: thinkingOptions.thinking } : {})

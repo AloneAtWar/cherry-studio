@@ -576,6 +576,18 @@
         }
       }
     },
+    "shell": {
+      "gitBash": "Git Bash",
+      "gitRequiredMessage": "Git for Windows is required for the agent runtime to function, even when using PowerShell. It provides internal system support.",
+      "gitRequiredTitle": "Git Required",
+      "label": "Terminal",
+      "powershell": "Windows PowerShell",
+      "powershellBuiltInHint": "Built-in on all Windows systems (Windows PowerShell 5.x). No additional installation required.",
+      "pwsh": "PowerShell 7",
+      "pwshDetected": "PowerShell 7 detected",
+      "pwshNotDetected": "PowerShell 7 not detected. Install from github.com/PowerShell/PowerShell or select 'Windows PowerShell'.",
+      "tooltip": "Choose which terminal the agent uses for command execution."
+    },
     "sidebar_title": "Agents",
     "todo": {
       "mock": {

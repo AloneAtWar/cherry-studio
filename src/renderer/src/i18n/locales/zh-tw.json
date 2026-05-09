@@ -576,6 +576,18 @@
         }
       }
     },
+    "shell": {
+      "gitBash": "Git Bash",
+      "gitRequiredMessage": "執行時需要 Git for Windows 支援。請從 https://git-scm.com 安裝，或選擇其他終端機。",
+      "gitRequiredTitle": "需要 Git",
+      "label": "終端機",
+      "powershell": "Windows PowerShell",
+      "powershellBuiltInHint": "所有 Windows 系統內建（Windows PowerShell 5.x），無需額外安裝。",
+      "pwsh": "PowerShell 7",
+      "pwshDetected": "已偵測到 PowerShell 7",
+      "pwshNotDetected": "未偵測到 PowerShell 7，請從 github.com/PowerShell/PowerShell 安裝，或選擇「Windows PowerShell」。",
+      "tooltip": "選擇智能體執行命令時使用的終端機。"
+    },
     "sidebar_title": "Agents",
     "todo": {
       "mock": {
